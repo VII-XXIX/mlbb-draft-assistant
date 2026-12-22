@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0.0",
+  "patch_version": "2.2.38",
+  "updated_at_iso": "2026-12-22T20:10:31.282961+00:00",
+  "source": "moonton_gms_live",
+  "hero_count": 134,
+  "bundle_file": "mlbb_bundle.json",
+  "bundle_bytes": 4657531,
+  "sha256": "1d208bfba59d941d2c624c8fb88142e4a09aad37eaa8057ec82e8286e5dfd512",
+  "health": {
+    "heroes_total": 134,
+    "missing_mythic_stats": 0,
+    "missing_matchups": 0,
+    "missing_portraits": 0,
+    "patch_status_counts": {
+      "buff": 1,
+      "nerf": 1,
+      "adjust": 0,
+      "neutral": 132
+    },
+    "lanes_covered": [
+      "exp",
+      "gold",
+      "jungle",
+      "mid",
+      "roam"
+    ]
+  }
+}

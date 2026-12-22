@@ -1,0 +1,62 @@
+name: Daily MLBB Meta & Vision Sync
+
+on:
+  schedule:
+    - cron: "0 4 * * *" # Runs daily at 04:00 UTC (09:30 IST)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python -m pip install --upgrade pip pillow numpy pytest
+
+      - name: Sync live Moonton GMS hero, stats, matchups, and trends
+        run: python scripts/sync_data.py
+
+      - name: Download new/revamped hero portraits and alternate icons
+        run: |
+          python scripts/download_portraits.py
+          python scripts/download_alt_icons.py
+
+      - name: Rebuild float16 vision index and Android assets
+        run: |
+          python scripts/build_vision_index.py
+          python scripts/export_android_assets.py
+
+      - name: Rebuild standalone HTML draft simulator
+        run: |
+          if [ -f simulator/index.html ]; then
+            echo "Keeping simulator copy synced"
+          fi
+
+      - name: Run Python unit tests
+        run: python -m pytest -v
+
+      - name: Publish latest-data release assets for Android WorkManager sync
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-data
+          name: Latest MLBB Meta & Vision Data
+          body: |
+            Automated daily MLBB snapshot generated from Moonton GMS.
+            Point your app's **Overlay → Remote manifest.json URL** to:
+            `https://github.com/${{ github.repository }}/releases/download/latest-data/manifest.json`
+          files: |
+            android/app/src/main/assets/manifest.json
+            android/app/src/main/assets/mlbb_bundle.json
+            android/app/src/main/assets/vision_manifest.json
+            android/app/src/main/assets/hero_embeddings_f16.bin
+            android/app/src/main/assets/hero_ids_i32.bin
