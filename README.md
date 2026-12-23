@@ -62,3 +62,11 @@ PYTHONPATH=src python3 -m mlbb_draft.cli \
   ```
 - **Automated Daily Sync:** `.github/workflows/daily_sync.yml` runs daily at `04:00 UTC`, refreshes Patch stats + hero icons + vision vectors, runs `pytest`, and publishes a `latest-data` GitHub Release.
 - **Hot-Sync, Patch Alerts & Low-Power Mode:** `BundleSyncWorker` downloads both updated hero data and vision packs into `filesDir`, fires a local notification when a new patch arrives, and `SetupScreen` includes a Low-Power Mode toggle (`960px` capture, `1.5s/3.0s` polling).
+
+## Security Hardening (`v1.0.1-hardened`)
+- `android:allowBackup="false"`, `android:fullBackupContent="false"`, `android:usesCleartextTraffic="false"`, and `network_security_config.xml` (HTTPS-only).
+- R8 code shrinking + resource shrinking enabled (`isDebuggable = false` in release builds).
+- `BundleSyncWorker` enforces HTTPS on every redirect hop, strict byte limits (`256 KB` manifest, `16 MB` bundle/vision), mandatory SHA-256 verification, and fail-closed **ECDSA P-256** verification when `MANIFEST_PUBLIC_KEY` is pinned.
+- **Optional permanent release signing (GitHub Repo → Settings → Secrets → Actions):**
+  - `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD` — keeps the same upgrade signature across every release.
+  - `BUNDLE_SIGNING_KEY_PEM` + `MANIFEST_PUBLIC_KEY` — signs `manifest.json` (`manifest.json.sig`) on every daily sync and pins the matching public key inside the APK.

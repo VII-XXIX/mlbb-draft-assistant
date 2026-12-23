@@ -15,8 +15,10 @@ import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.mlbb.draftassistant.BuildConfig
 import com.mlbb.draftassistant.core.BundleManifest
 import com.mlbb.draftassistant.core.HeroBundleRepository
+import com.mlbb.draftassistant.core.ManifestVerifier
 import com.mlbb.draftassistant.core.PreferencesStore
 import com.mlbb.draftassistant.vision.PortraitIndex
 import com.mlbb.draftassistant.vision.VisionManifest
@@ -29,8 +31,11 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 /**
- * Daily background sync worker that pulls versioned manifest.json + mlbb_bundle.json
- * AND hot-updates the on-device vision embeddings pack when available.
+ * Hardened daily background sync worker:
+ * - Enforces HTTPS on initial URL AND every redirect hop
+ * - Enforces strict response byte limits to prevent OOM
+ * - Verifies SHA-256 checksum of mlbb_bundle.json before atomic swap
+ * - Enforces ECDSA P-256 manifest signature when BuildConfig.MANIFEST_PUBLIC_KEY is pinned
  */
 class BundleSyncWorker(
     appContext: Context,
@@ -44,35 +49,53 @@ class BundleSyncWorker(
         val repo = HeroBundleRepository(applicationContext)
         val manifestUrl = prefsStore.load().syncManifestUrl.trim()
         if (manifestUrl.isBlank()) {
-            prefsStore.saveSyncMessage("Local snapshot active (set sync URL for daily updates)")
+            prefsStore.saveSyncMessage("Local snapshot active (set HTTPS sync URL for daily updates)")
             return@withContext Result.success()
         }
         return@withContext try {
-            val manifestText = httpGetText(manifestUrl)
+            ManifestVerifier.requireHttpsUrl(manifestUrl)
+            val manifestBytes = httpGetBytes(manifestUrl, ManifestVerifier.MAX_MANIFEST_BYTES)
+            val pinnedKey = BuildConfig.MANIFEST_PUBLIC_KEY.trim()
+            val sigTag = if (pinnedKey.isNotEmpty()) {
+                val sigBytes = httpGetBytes("$manifestUrl.sig", ManifestVerifier.MAX_SIG_BYTES)
+                val valid = ManifestVerifier.verifyEcdsaSignature(
+                    payload = manifestBytes,
+                    signatureBase64 = String(sigBytes, Charsets.UTF_8),
+                    publicKeyBase64OrPem = pinnedKey,
+                )
+                require(valid) { "Manifest ECDSA signature verification failed!" }
+                "Signed+SHA256"
+            } else {
+                "SHA256"
+            }
+
+            val manifestText = String(manifestBytes, Charsets.UTF_8)
             val manifest = json.decodeFromString(BundleManifest.serializer(), manifestText)
             val current = repo.loadBundle()
             if (manifest.patchVersion == current.patchVersion && manifest.updatedAtIso <= current.updatedAtIso) {
-                prefsStore.saveSyncMessage("Up to date • Patch ${current.patchVersion}")
+                prefsStore.saveSyncMessage("Up to date • Patch ${current.patchVersion} ($sigTag)")
                 return@withContext Result.success()
             }
 
             val base = manifestUrl.substringBeforeLast('/')
-            val bundleUrl = if (manifest.bundleFile.startsWith("http")) manifest.bundleFile else "$base/${manifest.bundleFile}"
-            val bundleText = httpGetText(bundleUrl)
-            val saved = repo.saveSyncedBundle(bundleText, manifest.sha256.ifBlank { null }).getOrThrow()
+            val bundleUrl = if (manifest.bundleFile.startsWith("https://")) manifest.bundleFile else "$base/${manifest.bundleFile}"
+            ManifestVerifier.requireHttpsUrl(bundleUrl)
+            val bundleText = String(httpGetBytes(bundleUrl, ManifestVerifier.MAX_BUNDLE_BYTES), Charsets.UTF_8)
+            require(manifest.sha256.isNotBlank()) { "Manifest missing required SHA-256 digest" }
+            val saved = repo.saveSyncedBundle(bundleText, manifest.sha256).getOrThrow()
 
-            // Best-effort hot-sync of updated portrait embeddings (new/revamped heroes)
             val visionStatus = runCatching {
-                val vManText = httpGetText("$base/vision_manifest.json")
+                val vManUrl = "$base/vision_manifest.json"
+                val vManText = String(httpGetBytes(vManUrl, ManifestVerifier.MAX_MANIFEST_BYTES), Charsets.UTF_8)
                 val vMan = json.decodeFromString(VisionManifest.serializer(), vManText)
-                val embBytes = httpGetBytes("$base/${vMan.binaryEmbeddingsFile}")
-                val idBytes = httpGetBytes("$base/${vMan.binaryIdsFile}")
+                val embBytes = httpGetBytes("$base/${vMan.binaryEmbeddingsFile}", ManifestVerifier.MAX_VISION_BYTES)
+                val idBytes = httpGetBytes("$base/${vMan.binaryIdsFile}", ManifestVerifier.MAX_MANIFEST_BYTES)
                 val vIdx = PortraitIndex.saveSyncedVisionPack(applicationContext, vManText, embBytes, idBytes).getOrThrow()
                 " • Vision ${vIdx.vectorCount} vec"
             }.getOrDefault("")
 
             prefsStore.saveSyncMessage(
-                "Synced Patch ${saved.patchVersion} (${saved.heroCount} heroes$visionStatus) at ${Instant.now()}"
+                "Synced Patch ${saved.patchVersion} [$sigTag] (${saved.heroCount} heroes$visionStatus) at ${Instant.now()}"
             )
 
             if (saved.patchVersion != current.patchVersion) {
@@ -80,7 +103,7 @@ class BundleSyncWorker(
             }
             Result.success()
         } catch (e: Exception) {
-            prefsStore.saveSyncMessage("Sync failed (kept local snapshot): ${e.message}")
+            prefsStore.saveSyncMessage("Sync rejected/failed (kept local snapshot): ${e.message}")
             Result.retry()
         }
     }
@@ -105,21 +128,31 @@ class BundleSyncWorker(
         nm.notify(PATCH_NOTIF_ID, notif)
     }
 
-    private fun httpGetText(urlStr: String): String = String(httpGetBytes(urlStr), Charsets.UTF_8)
-
-    private fun httpGetBytes(urlStr: String): ByteArray {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 25_000
-            requestMethod = "GET"
+    /** HTTPS-only GET with manual redirect validation and strict max byte limit. */
+    private fun httpGetBytes(initialUrl: String, maxBytes: Int, maxRedirects: Int = 5): ByteArray {
+        var currentUrl = ManifestVerifier.requireHttpsUrl(initialUrl)
+        repeat(maxRedirects + 1) {
+            val conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 25_000
+                requestMethod = "GET"
+                instanceFollowRedirects = false
+            }
+            try {
+                val code = conn.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val loc = conn.getHeaderField("Location") ?: error("Redirect missing Location header")
+                    val resolved = URL(currentUrl, loc).toString()
+                    currentUrl = ManifestVerifier.requireHttpsUrl(resolved)
+                } else {
+                    require(code in 200..299) { "HTTP $code from ${currentUrl.host}" }
+                    return conn.inputStream.use { ManifestVerifier.readBoundedBytes(it, maxBytes) }
+                }
+            } finally {
+                conn.disconnect()
+            }
         }
-        return try {
-            val code = conn.responseCode
-            require(code in 200..299) { "HTTP $code from $urlStr" }
-            conn.inputStream.use { it.readBytes() }
-        } finally {
-            conn.disconnect()
-        }
+        error("Too many redirects fetching ${initialUrl.substringBefore('?')}")
     }
 
     companion object {

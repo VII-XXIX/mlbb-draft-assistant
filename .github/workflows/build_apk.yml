@@ -1,4 +1,4 @@
-name: Build & Publish Android APK
+name: Build & Publish Hardened Android Release APK
 
 on:
   push:
@@ -9,20 +9,20 @@ on:
       tag_name:
         description: "Release tag to publish the APK under"
         required: false
-        default: "v1.0.0-phase5"
+        default: "v1.0.1-hardened"
 
 permissions:
   contents: write
 
 jobs:
-  build-apk:
+  build-release-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -37,32 +37,74 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
           echo "sdk.dir=$ANDROID_HOME" > android/local.properties
 
-      - name: Run JVM unit tests and build debug APK
-        working-directory: android
-        run: gradle testDebugUnitTest assembleDebug --no-daemon
+      - name: Configure release signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          KS_PATH="$RUNNER_TEMP/release.jks"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$KS_PATH"
+            echo "SIGN_MODE=Secret-pinned release keystore" >> "$GITHUB_ENV"
+            echo "RELEASE_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            echo "RELEASE_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+          else
+            # Fallback ephemeral release key (still non-debuggable, R8-minified, v2/v3-signed).
+            # Add RELEASE_KEYSTORE_BASE64 + passwords in repo Secrets for a permanent upgrade key.
+            EPHEM_PASS=$(openssl rand -hex 24)
+            keytool -genkeypair -v -keystore "$KS_PATH" -storepass "$EPHEM_PASS" \
+              -alias "mlbb-draft-release" -keypass "$EPHEM_PASS" \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -dname "CN=MLBB Draft Coach, O=Personal Build, C=IN" > /dev/null 2>&1
+            echo "SIGN_MODE=Ephemeral runner release key (add GitHub Secrets for permanent upgrade key)" >> "$GITHUB_ENV"
+            echo "RELEASE_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+            echo "RELEASE_KEYSTORE_PASSWORD=$EPHEM_PASS" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_ALIAS=mlbb-draft-release" >> "$GITHUB_ENV"
+            echo "RELEASE_KEY_PASSWORD=$EPHEM_PASS" >> "$GITHUB_ENV"
+          fi
 
-      - name: Rename APK for release
+      - name: Run JVM unit tests and build hardened Release APK (R8)
+        working-directory: android
+        env:
+          MANIFEST_PUBLIC_KEY: ${{ secrets.MANIFEST_PUBLIC_KEY }}
+        run: gradle testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Verify APK signature and release flags
         run: |
           TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "mlbb-draft-coach-${TAG}.apk"
+          SRC="android/app/build/outputs/apk/release/app-release.apk"
+          OUT="mlbb-draft-coach-${TAG}.apk"
+          cp "$SRC" "$OUT"
+          APKSIG=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIG" verify --verbose "$OUT" | head -n 12
           echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
-          echo "APK_FILE=mlbb-draft-coach-${TAG}.apk" >> "$GITHUB_ENV"
+          echo "APK_FILE=$OUT" >> "$GITHUB_ENV"
+          echo "APK_SHA256=$(sha256sum "$OUT" | awk '{print $1}')" >> "$GITHUB_ENV"
 
-      - name: Publish APK to GitHub Release
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Publish hardened Release APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: MLBB Draft Coach ${{ env.RELEASE_TAG }}
           body: |
-            Download and install **`${{ env.APK_FILE }}`** on Android 8.0+ (optimized for Android 14–16).
+            Hardened Release APK (**R8-minified, resource-shrunk, non-debuggable, `allowBackup=false`, HTTPS-only, bounded downloads, SHA-256 + optional ECDSA P-256 manifest verification**).
 
-            ### First-Time Setup
-            1. Open the app → **Overlay** tab.
-            2. Grant **Display over other apps** & **Notifications**.
-            3. Paste the live daily sync URL under **Remote manifest.json URL**, then tap **Save URL → Sync Now**:
+            - **File:** `${{ env.APK_FILE }}`
+            - **SHA-256:** `${{ env.APK_SHA256 }}`
+            - **Signing:** ${{ env.SIGN_MODE }}
+
+            ### Setup
+            1. Install `${{ env.APK_FILE }}` *(if upgrading from the old debug build, uninstall the debug APK first due to signature change)*.
+            2. Open **Overlay** → grant **Display over other apps** & **Notifications**.
+            3. Paste the live daily sync URL and tap **Save URL → Sync Now**:
                `https://github.com/${{ github.repository }}/releases/download/latest-data/manifest.json`
-            4. Tap **Start Draft Watcher** → choose **Single App → Mobile Legends** (Android 14+).
-            5. Enter a Draft Pick match — the overlay pops up automatically during draft and hides once the match loads.
-
-            *(Optional: enable **Low-Power Mode** for cooler thermals.)*
+            4. Tap **Start Draft Watcher** → select **Single App → Mobile Legends** (Android 14+).
           files: ${{ env.APK_FILE }}

@@ -71,17 +71,32 @@ data class ROILayout(
         private val json = Json { ignoreUnknownKeys = true }
 
         fun fromJson(rawText: String): ROILayout {
+            require(rawText.length <= 65_536) { "ROI JSON exceeds 64 KB limit" }
             val parsed = json.decodeFromString(RoiLayoutJson.serializer(), rawText)
-            fun r(a: List<Double>) = NormRect(a[0], a[1], a[2], a[3])
+            fun r(a: List<Double>): NormRect {
+                require(a.size == 4) { "ROI rect must have 4 values [x, y, w, h]" }
+                val (x, y, w, h) = a
+                require(x in 0.0..1.0 && y in 0.0..1.0 && w > 0.0 && h > 0.0 && x + w <= 1.05 && y + h <= 1.05) {
+                    "ROI rect out of normalized bounds: $a"
+                }
+                return NormRect(x, y, w, h)
+            }
             val fmt = if (parsed.draftFormat == "ban_6") DraftFormat.BAN_6 else DraftFormat.BAN_10
+            val allyBans = parsed.allyBanSlots.map(::r)
+            val enemyBans = parsed.enemyBanSlots.map(::r)
+            val allyPicks = parsed.allyPickSlots.map(::r)
+            val enemyPicks = parsed.enemyPickSlots.map(::r)
+            require(allyBans.isNotEmpty() && enemyBans.isNotEmpty() && allyPicks.size == 5 && enemyPicks.size == 5) {
+                "ROI layout must define non-empty ban slots and 5 pick slots per side"
+            }
             return ROILayout(
-                name = parsed.name,
+                name = parsed.name.take(48),
                 draftFormat = fmt,
                 bannerRect = r(parsed.bannerRect),
-                allyBanSlots = parsed.allyBanSlots.map(::r),
-                enemyBanSlots = parsed.enemyBanSlots.map(::r),
-                allyPickSlots = parsed.allyPickSlots.map(::r),
-                enemyPickSlots = parsed.enemyPickSlots.map(::r),
+                allyBanSlots = allyBans,
+                enemyBanSlots = enemyBans,
+                allyPickSlots = allyPicks,
+                enemyPickSlots = enemyPicks,
             )
         }
 

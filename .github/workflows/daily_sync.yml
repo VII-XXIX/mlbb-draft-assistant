@@ -36,10 +36,21 @@ jobs:
           python scripts/build_vision_index.py
           python scripts/export_android_assets.py
 
-      - name: Rebuild standalone HTML draft simulator
+      - name: Optionally sign manifest.json with ECDSA P-256 secret
+        env:
+          SIGNING_KEY_PEM: ${{ secrets.BUNDLE_SIGNING_KEY_PEM }}
         run: |
-          if [ -f simulator/index.html ]; then
-            echo "Keeping simulator copy synced"
+          if [ -n "$SIGNING_KEY_PEM" ]; then
+            printf '%s\n' "$SIGNING_KEY_PEM" > "$RUNNER_TEMP/manifest_key.pem"
+            python scripts/sign_manifest.py \
+              --manifest android/app/src/main/assets/manifest.json \
+              --key-pem "$RUNNER_TEMP/manifest_key.pem" \
+              --out android/app/src/main/assets/manifest.json.sig
+            rm -f "$RUNNER_TEMP/manifest_key.pem"
+            echo "MANIFEST_SIG_FILE=android/app/src/main/assets/manifest.json.sig" >> "$GITHUB_ENV"
+          else
+            echo "No BUNDLE_SIGNING_KEY_PEM secret configured; publishing SHA-256 manifest only."
+            touch "$RUNNER_TEMP/empty"
           fi
 
       - name: Run Python unit tests
@@ -60,3 +71,4 @@ jobs:
             android/app/src/main/assets/vision_manifest.json
             android/app/src/main/assets/hero_embeddings_f16.bin
             android/app/src/main/assets/hero_ids_i32.bin
+            ${{ env.MANIFEST_SIG_FILE }}

@@ -4,6 +4,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+val releaseKeystorePath = System.getenv("RELEASE_KEYSTORE_PATH") ?: ""
+val releaseKeystorePass = System.getenv("RELEASE_KEYSTORE_PASSWORD") ?: ""
+val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: ""
+val releaseKeyPass = System.getenv("RELEASE_KEY_PASSWORD") ?: ""
+val manifestPubKey = (System.getenv("MANIFEST_PUBLIC_KEY") ?: "").replace("\"", "\\\"")
+
 android {
     namespace = "com.mlbb.draftassistant"
     compileSdk = 35
@@ -13,21 +19,39 @@ android {
         applicationId = "com.mlbb.draftassistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.0-phase5"
+        versionCode = 4
+        versionName = "1.0.1-hardened"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
+        }
+        buildConfigField("String", "MANIFEST_PUBLIC_KEY", "\"$manifestPubKey\"")
+    }
+
+    signingConfigs {
+        if (releaseKeystorePath.isNotBlank() && file(releaseKeystorePath).exists()) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePass
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPass
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
         }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 
@@ -42,6 +66,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     composeOptions {
