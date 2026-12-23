@@ -30,9 +30,16 @@ def main() -> int:
     out_bundle = ASSETS_DIR / "mlbb_bundle.json"
     out_bundle.write_text(json.dumps(raw_bundle, separators=(",", ":")), encoding="utf-8")
 
-    # 2. Bundle manifest
+    # 2. Bundle manifest (MUST hash the minified Android bundle bytes so WorkManager SHA-256 check passes!)
     if SRC_MANIFEST.exists():
-        (ASSETS_DIR / "manifest.json").write_text(SRC_MANIFEST.read_text(encoding="utf-8"), encoding="utf-8")
+        import hashlib
+
+        manifest_data = json.loads(SRC_MANIFEST.read_text(encoding="utf-8"))
+        bundle_bytes = out_bundle.read_bytes()
+        manifest_data["bundle_file"] = out_bundle.name
+        manifest_data["bundle_bytes"] = len(bundle_bytes)
+        manifest_data["sha256"] = hashlib.sha256(bundle_bytes).hexdigest()
+        (ASSETS_DIR / "manifest.json").write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
 
     # 3. Vision embeddings exported as raw little-endian float16 binary for zero-dep ByteBuffer loading
     if SRC_EMB_NPZ.exists() and SRC_VISION_MANIFEST.exists():

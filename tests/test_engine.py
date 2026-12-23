@@ -178,3 +178,18 @@ def test_evaluate_draft_phase_detection() -> None:
     rep = evaluate_draft(bundle, adjust_state)
     assert rep.phase == "adjust"
     assert rep.post_lock_tips is not None
+
+
+def test_exported_android_manifest_checksum_matches_bundle() -> None:
+    import hashlib
+    import json
+
+    assets = ROOT / "android" / "app" / "src" / "main" / "assets"
+    man_path = assets / "manifest.json"
+    bundle_path = assets / "mlbb_bundle.json"
+    if not (man_path.exists() and bundle_path.exists()):
+        return
+    manifest = json.loads(man_path.read_text(encoding="utf-8"))
+    raw_bytes = bundle_path.read_bytes()
+    assert manifest["bundle_bytes"] == len(raw_bytes)
+    assert manifest["sha256"] == hashlib.sha256(raw_bytes).hexdigest()

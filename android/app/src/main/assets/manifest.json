@@ -5,8 +5,8 @@
   "source": "moonton_gms_live",
   "hero_count": 134,
   "bundle_file": "mlbb_bundle.json",
-  "bundle_bytes": 4657531,
-  "sha256": "1d208bfba59d941d2c624c8fb88142e4a09aad37eaa8057ec82e8286e5dfd512",
+  "bundle_bytes": 2554795,
+  "sha256": "30787a4257a59202a476d7ac5ca8fa507fef405e9fd3fc4acc5fdcf1960f2395",
   "health": {
     "heroes_total": 134,
     "missing_mythic_stats": 0,
