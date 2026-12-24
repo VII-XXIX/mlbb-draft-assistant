@@ -311,7 +311,9 @@ class DraftScreenGate(
         val bottomLuma = (br2 + bg2 + bb2) / 3.0
         val notGreenMap = if (bg2 > bb2 + 0.08 && bg2 > br2 + 0.06) 0.25 else 1.0
         val darkFloor = if (bottomLuma <= 0.45) 1.0 else 0.5
-        val realDraftScore = (0.68 * barSplit + 0.22 * gridStd + 0.10 * darkFloor) * notGreenMap
+        // Reject blank/flat dark scoreboards that only share the top blue/red bar
+        val gridGuard = if (gridStd >= 0.30) 1.0 else (gridStd / 0.30).coerceIn(0.0, 1.0) * 0.45
+        val realDraftScore = (0.68 * barSplit + 0.22 * gridStd + 0.10 * darkFloor) * notGreenMap * gridGuard
 
         // --- Signal B: Legacy rectangle border score (keeps synthetic layout tests valid) ---
         val leftScore = layoutBan10.allyPickSlots.map { slotBorderScore(gray, sw, sh, it.toPixels(sw, sh, layoutBan10.useFullFrame)) }.average()

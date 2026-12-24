@@ -68,6 +68,7 @@ class DraftWatchService : Service() {
     @Volatile private var captureH = 0
     @Volatile private var rawDisplayW = 1
     @Volatile private var rawDisplayH = 1
+    @Volatile private var hasCapturedResizeCallback = false
     private var screenDpi = 320
     private var maxCaptureSide = 1280f
 
@@ -79,6 +80,7 @@ class DraftWatchService : Service() {
         // Android 14+ official resize hook when Single-App capture rotates portrait <-> landscape!
         override fun onCapturedContentResize(width: Int, height: Int) {
             if (width > 0 && height > 0) {
+                hasCapturedResizeCallback = true
                 rawDisplayW = width
                 rawDisplayH = height
                 resizeCaptureSurface(width, height)
@@ -90,7 +92,7 @@ class DraftWatchService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (mediaProjection != null && virtualDisplay != null) {
+        if (mediaProjection != null && virtualDisplay != null && !hasCapturedResizeCallback) {
             val (w, h) = currentRealDisplaySize()
             rawDisplayW = w
             rawDisplayH = h
@@ -128,11 +130,14 @@ class DraftWatchService : Service() {
             captureW = newW
             captureH = newH
             imageReader = newReader
-            runCatching {
+            try {
                 vd.resize(newW, newH, screenDpi)
                 vd.setSurface(newReader.surface)
+            } catch (e: Exception) {
+                WatcherBus.update(WatcherBus.status.value.copy(error = "Capture resize failed: ${e.message}"))
+            } finally {
+                oldReader?.close()
             }
-            oldReader?.close()
         }
     }
 
@@ -155,8 +160,14 @@ class DraftWatchService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                startForegroundWithProjectionType()
-                beginWatching(resultCode, resultData)
+                try {
+                    startForegroundWithProjectionType()
+                    beginWatching(resultCode, resultData)
+                } catch (e: Exception) {
+                    WatcherBus.update(WatcherStatus(running = false, lifecycleLabel = "Error", error = "Watcher failed to start: ${e.message}"))
+                    stopCaptureResources()
+                    stopSelf()
+                }
             }
         }
         return START_NOT_STICKY
@@ -174,6 +185,7 @@ class DraftWatchService : Service() {
 
     private fun beginWatching(resultCode: Int, resultData: Intent) {
         stopCaptureResources()
+        hasCapturedResizeCallback = false
 
         val (initW, initH) = currentRealDisplaySize()
         rawDisplayW = initW
@@ -208,6 +220,14 @@ class DraftWatchService : Service() {
             mainHandler,
         )
 
+        WatcherBus.update(
+            WatcherStatus(
+                running = true,
+                lifecycleLabel = "Waiting for MLBB frame...",
+                frameSize = "${captureW}×${captureH}",
+            )
+        )
+
         overlay = DraftOverlayView(
             context = this,
             onStopRequested = { stopWatchingAndSelf() },
@@ -239,19 +259,22 @@ class DraftWatchService : Service() {
                 while (isActive) {
                     val t0 = System.currentTimeMillis()
 
-                    // Keep VirtualDisplay synced with current orientation even on Android 12/13
-                    val (liveW, liveH) = currentRealDisplaySize()
-                    if (liveW != rawDisplayW || liveH != rawDisplayH) {
-                        rawDisplayW = liveW
-                        rawDisplayH = liveH
-                        withContext(Dispatchers.Main) { resizeCaptureSurface(liveW, liveH) }
+                    // On Android 12/13 (or before Android 14+ sends onCapturedContentResize),
+                    // keep VirtualDisplay synced with current display orientation.
+                    if (!hasCapturedResizeCallback) {
+                        val (liveW, liveH) = currentRealDisplaySize()
+                        if (liveW != rawDisplayW || liveH != rawDisplayH) {
+                            rawDisplayW = liveW
+                            rawDisplayH = liveH
+                            withContext(Dispatchers.Main) { resizeCaptureSurface(liveW, liveH) }
+                        }
                     }
 
                     val frame = acquirePixelImage()
                     if (frame != null) {
                         frameCount++
-                        val sx = frame.width.toFloat() / maxOf(1, liveW)
-                        val sy = frame.height.toFloat() / maxOf(1, liveH)
+                        val sx = frame.width.toFloat() / maxOf(1, rawDisplayW)
+                        val sy = frame.height.toFloat() / maxOf(1, rawDisplayH)
                         val maskRect = withContext(Dispatchers.Main) {
                             overlay?.currentScreenRect()?.let { r ->
                                 PixelRect(

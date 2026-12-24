@@ -152,6 +152,10 @@ class DraftVisionTest {
         val draftFrame = PixelImage(w, h, draftBuf)
         val darkFrame = PixelImage(w, h, IntArray(w * h) { 0xFF0A0C12.toInt() })
         val portraitFrame = PixelImage(570, 1280, IntArray(570 * 1280) { 0xFF1A4470.toInt() })
+        val scoreboardBuf = IntArray(w * h) { 0xFF181E2C.toInt() }
+        drawRect(scoreboardBuf, w, h, 0, 0, 400, 50, 0xFF1E64BE.toInt())
+        drawRect(scoreboardBuf, w, h, 880, 0, w, 50, 0xFFB93237.toInt())
+        val blankScoreboardFrame = PixelImage(w, h, scoreboardBuf)
 
         val gate = DraftScreenGate(layoutBan10 = roi10, layoutBan6 = roi6)
         val gPos = gate.evaluate(draftFrame)
@@ -159,6 +163,8 @@ class DraftVisionTest {
         assertTrue("Expected strong blueRedSplit, got ${gPos.blueRedSplit}", gPos.blueRedSplit >= 0.7f)
         assertFalse(gate.evaluate(darkFrame).isDraft)
         assertFalse("Portrait frame must be ignored", gate.evaluate(portraitFrame).isDraft)
+        val gScore = gate.evaluate(blankScoreboardFrame)
+        assertFalse("Blank dark scoreboard with top bar must be rejected, got conf=${gScore.confidence}", gScore.isDraft)
 
         val tracker = DraftLifecycleTracker(index, embedder, gate, showDebounceFrames = 2, hideDebounceFrames = 2, voteFrames = 2)
         assertFalse(tracker.processFrame(draftFrame).overlayVisible)

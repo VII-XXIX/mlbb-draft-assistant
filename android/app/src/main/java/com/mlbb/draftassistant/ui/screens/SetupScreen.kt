@@ -56,6 +56,7 @@ import com.mlbb.draftassistant.ui.theme.TextMuted
 @Composable
 fun SetupScreen(ui: MainUiState, vm: MainViewModel) {
     val context = LocalContext.current
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     val watcher by WatcherBus.status.collectAsState()
     var overlayGranted by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var notifGranted by remember {
@@ -66,6 +67,19 @@ fun SetupScreen(ui: MainUiState, vm: MainViewModel) {
     }
     var urlDraft by remember(ui.prefs.syncManifestUrl) { mutableStateOf(ui.prefs.syncManifestUrl) }
     var roiStatus by remember { mutableStateOf("Using default 10-Ban / 6-Ban ROI profiles") }
+
+    // Always refresh permission badges when returning from Settings / App Info
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, context) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                overlayGranted = Settings.canDrawOverlays(context)
+                notifGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     val overlaySettingsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -146,11 +160,15 @@ fun SetupScreen(ui: MainUiState, vm: MainViewModel) {
                         Button(
                             enabled = overlayGranted,
                             onClick = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notifGranted) {
-                                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                }
                                 val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                                captureLauncher.launch(mpm.createScreenCaptureIntent())
+                                runCatching { captureLauncher.launch(mpm.createScreenCaptureIntent()) }
+                                    .onFailure {
+                                        android.widget.Toast.makeText(
+                                            context.applicationContext,
+                                            "Screen capture unavailable: ${it.message}",
+                                            android.widget.Toast.LENGTH_LONG,
+                                        ).show()
+                                    }
                             },
                         ) {
                             Text("Start Draft Watcher")
