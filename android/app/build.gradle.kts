@@ -19,8 +19,8 @@ android {
         applicationId = "com.mlbb.draftassistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.0.4-fix"
+        versionCode = 7
+        versionName = "1.0.5-autoupdate"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true

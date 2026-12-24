@@ -32,6 +32,18 @@ enum class InputMode(val label: String) {
     ALLY_HOVER("Ally Hover"),
 }
 
+data class AppUpdateState(
+    val checking: Boolean = false,
+    val available: com.mlbb.draftassistant.sync.AppReleaseInfo? = null,
+    val downloading: Boolean = false,
+    val downloadProgress: Int = 0,
+    val downloadedApkPath: String? = null,
+    val needsInstallPermission: Boolean = false,
+    val statusText: String = "Checks GitHub automatically on open",
+    val error: String = "",
+    val dismissed: Boolean = false,
+)
+
 data class MainUiState(
     val loading: Boolean = true,
     val bundle: HeroBundle? = null,
@@ -41,6 +53,7 @@ data class MainUiState(
     val inputMode: InputMode = InputMode.ALLY_PICK,
     val syncStatus: String = "",
     val visionVectorsInfo: String = "536 vectors • 134 heroes • float16 ready",
+    val update: AppUpdateState = AppUpdateState(),
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -53,6 +66,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
+            com.mlbb.draftassistant.sync.AppUpdater.cleanupStaleApks(application)
             val bundle = repo.loadBundle()
             val prefs = prefsStore.load(bundle)
             val vInfo = runCatching {
@@ -75,6 +89,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 syncStatus = prefsStore.lastSyncMessage(),
                 visionVectorsInfo = vInfo,
             )
+
+            // Auto-sync live patch/vision data silently when app opens
+            if (prefs.syncManifestUrl.isNotBlank()) {
+                val req = OneTimeWorkRequestBuilder<BundleSyncWorker>().build()
+                WorkManager.getInstance(application).enqueue(req)
+            }
+
+            // Auto-check GitHub Releases for newer signed APK on app open
+            checkForAppUpdate(manual = false)
         }
     }
 
@@ -193,6 +216,159 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val msg = "Sync requested • ${if (_ui.value.prefs.syncManifestUrl.isBlank()) "set remote manifest URL to update online" else "checking updates..."}"
         prefsStore.saveSyncMessage(msg)
         _ui.value = _ui.value.copy(syncStatus = msg)
+    }
+
+    fun checkForAppUpdate(manual: Boolean = false) {
+        if (_ui.value.update.checking || _ui.value.update.downloading) return
+        _ui.value = _ui.value.copy(
+            update = _ui.value.update.copy(
+                checking = true,
+                error = "",
+                statusText = "Checking GitHub Releases…",
+            )
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = com.mlbb.draftassistant.sync.AppUpdater.checkForUpdate()
+            res.fold(
+                onSuccess = { info ->
+                    if (info != null) {
+                        _ui.value = _ui.value.copy(
+                            update = _ui.value.update.copy(
+                                checking = false,
+                                available = info,
+                                dismissed = false,
+                                error = "",
+                                statusText = "Update available: ${info.tagName}",
+                            )
+                        )
+                    } else {
+                        _ui.value = _ui.value.copy(
+                            update = _ui.value.update.copy(
+                                checking = false,
+                                available = null,
+                                error = "",
+                                statusText = if (manual) "You are on the latest version" else "Up to date",
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _ui.value = _ui.value.copy(
+                        update = _ui.value.update.copy(
+                            checking = false,
+                            error = if (manual) "Update check failed: ${err.message}" else "",
+                            statusText = if (manual) "Check failed" else "Offline • will retry on next open",
+                        )
+                    )
+                },
+            )
+        }
+    }
+
+    fun dismissUpdateBanner() {
+        _ui.value = _ui.value.copy(update = _ui.value.update.copy(dismissed = true))
+    }
+
+    fun downloadAndInstallUpdate() {
+        val upd = _ui.value.update
+        val info = upd.available ?: return
+        if (upd.downloading) return
+        val app = getApplication<Application>()
+
+        // If already downloaded and SHA-256 verified, proceed directly to install/permission flow
+        upd.downloadedApkPath?.let { path ->
+            val existing = java.io.File(path)
+            if (existing.exists()) {
+                launchOrRequestInstallPermission(app, existing)
+                return
+            }
+        }
+
+        _ui.value = _ui.value.copy(
+            update = upd.copy(
+                downloading = true,
+                downloadProgress = 0,
+                error = "",
+                statusText = "Downloading ${info.tagName}…",
+            )
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = com.mlbb.draftassistant.sync.AppUpdater.downloadAndVerifyApk(
+                context = app,
+                info = info,
+                onProgress = { pct ->
+                    _ui.value = _ui.value.copy(
+                        update = _ui.value.update.copy(downloadProgress = pct)
+                    )
+                },
+            )
+            res.fold(
+                onSuccess = { apkFile ->
+                    _ui.value = _ui.value.copy(
+                        update = _ui.value.update.copy(
+                            downloading = false,
+                            downloadProgress = 100,
+                            downloadedApkPath = apkFile.absolutePath,
+                            statusText = "Verified SHA-256 • Installing ${info.tagName}",
+                            error = "",
+                        )
+                    )
+                    launchOrRequestInstallPermission(app, apkFile)
+                },
+                onFailure = { err ->
+                    _ui.value = _ui.value.copy(
+                        update = _ui.value.update.copy(
+                            downloading = false,
+                            error = err.message ?: "Download failed",
+                            statusText = "Download failed",
+                        )
+                    )
+                },
+            )
+        }
+    }
+
+    fun resumePendingInstallIfAllowed() {
+        val upd = _ui.value.update
+        if (!upd.needsInstallPermission) return
+        val path = upd.downloadedApkPath ?: return
+        val app = getApplication<Application>()
+        if (com.mlbb.draftassistant.sync.AppUpdater.canInstallPackages(app)) {
+            val file = java.io.File(path)
+            if (file.exists()) {
+                _ui.value = _ui.value.copy(update = upd.copy(needsInstallPermission = false))
+                com.mlbb.draftassistant.sync.AppUpdater.launchApkInstaller(app, file)
+                    .onFailure { err ->
+                        _ui.value = _ui.value.copy(update = _ui.value.update.copy(error = "Installer error: ${err.message}"))
+                    }
+            }
+        }
+    }
+
+    private fun launchOrRequestInstallPermission(app: Application, apkFile: java.io.File) {
+        if (!com.mlbb.draftassistant.sync.AppUpdater.canInstallPackages(app)) {
+            _ui.value = _ui.value.copy(
+                update = _ui.value.update.copy(
+                    needsInstallPermission = true,
+                    statusText = "Enable 'Install unknown apps' to complete update",
+                    error = "",
+                )
+            )
+            runCatching { app.startActivity(com.mlbb.draftassistant.sync.AppUpdater.buildUnknownSourcesIntent(app)) }
+                .onFailure { err ->
+                    _ui.value = _ui.value.copy(
+                        update = _ui.value.update.copy(error = "Open Settings → Install unknown apps manually: ${err.message}")
+                    )
+                }
+            return
+        }
+        _ui.value = _ui.value.copy(update = _ui.value.update.copy(needsInstallPermission = false))
+        com.mlbb.draftassistant.sync.AppUpdater.launchApkInstaller(app, apkFile)
+            .onFailure { err ->
+                _ui.value = _ui.value.copy(
+                    update = _ui.value.update.copy(error = "Could not launch installer: ${err.message}")
+                )
+            }
     }
 
     fun setHeroMastery(heroId: Int, stars: Int) {

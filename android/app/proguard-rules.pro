@@ -25,6 +25,9 @@
 -keepclassmembers class com.mlbb.draftassistant.vision.** {
     *** Companion;
 }
+-keepclassmembers class com.mlbb.draftassistant.sync.** {
+    *** Companion;
+}
 # Keep enum entries serialized by name/SerialName
 -keepclassmembers enum com.mlbb.draftassistant.core.** {
     public static **[] values();

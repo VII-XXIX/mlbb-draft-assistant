@@ -304,6 +304,42 @@ fun SetupScreen(ui: MainUiState, vm: MainViewModel) {
             }
         }
 
+        // 5. App Updates card
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("5. App Updates (Auto-Check on Open)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Installed: v${com.mlbb.draftassistant.BuildConfig.VERSION_NAME} • ${ui.update.statusText}",
+                    fontSize = 12.sp,
+                    color = if (ui.update.available != null) AccentGold else AccentBlue,
+                )
+                if (ui.update.error.isNotEmpty()) {
+                    Text(ui.update.error, fontSize = 12.sp, color = AccentRed)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = !ui.update.checking && !ui.update.downloading,
+                        onClick = { vm.checkForAppUpdate(manual = true) },
+                    ) {
+                        Text(if (ui.update.checking) "Checking…" else "Check for App Update")
+                    }
+                    if (ui.update.available != null) {
+                        Button(
+                            enabled = !ui.update.downloading,
+                            onClick = { vm.downloadAndInstallUpdate() },
+                        ) {
+                            Text(if (ui.update.downloadedApkPath != null) "Install Now" else "Update Now")
+                        }
+                    }
+                }
+                Text(
+                    "Every time you open the app, it automatically syncs daily hero/patch data and checks GitHub Releases for new verified APK builds.",
+                    fontSize = 11.sp,
+                    color = TextMuted,
+                )
+            }
+        }
+
         Spacer(Modifier.height(12.dp))
     }
 }
