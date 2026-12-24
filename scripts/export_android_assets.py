@@ -57,9 +57,13 @@ def main() -> int:
         vman["variants"] = variants
         (ASSETS_DIR / "vision_manifest.json").write_text(json.dumps(vman, separators=(",", ":")), encoding="utf-8")
 
-    # 4. Default ROI layouts (calibratable later without app recompilation)
-    DEFAULT_LAYOUT_BAN10.save(ASSETS_DIR / "roi_ban_10.json")
-    DEFAULT_LAYOUT_BAN6.save(ASSETS_DIR / "roi_ban_6.json")
+    # 4. Preserve calibrated ROI layouts if already present (only seed defaults when missing)
+    roi10_out = ASSETS_DIR / "roi_ban_10.json"
+    roi6_out = ASSETS_DIR / "roi_ban_6.json"
+    if not roi10_out.exists():
+        DEFAULT_LAYOUT_BAN10.save(roi10_out)
+    if not roi6_out.exists():
+        DEFAULT_LAYOUT_BAN6.save(roi6_out)
 
     total = sum(f.stat().st_size for f in ASSETS_DIR.iterdir() if f.is_file())
     print(f"Exported Android assets to {ASSETS_DIR} ({total / 1024:.1f} KB total):")

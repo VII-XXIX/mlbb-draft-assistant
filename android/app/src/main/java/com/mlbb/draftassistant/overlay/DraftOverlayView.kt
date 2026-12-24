@@ -24,17 +24,19 @@ import com.mlbb.draftassistant.vision.TrackerUpdate
 /**
  * Lightweight, draggable, non-blocking TYPE_APPLICATION_OVERLAY card.
  * Appears only during the draft-pick screen and hides completely outside draft.
+ * Anchored below the top Blue/Red ban bar so it never occludes the draft-screen gate.
  */
 class DraftOverlayView(
     private val context: Context,
     private val onStopRequested: () -> Unit,
+    private val onOverlayError: (String) -> Unit = {},
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var rootView: LinearLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var isAdded = false
     private var collapsed = false
-    private var activeTab = "auto" // "auto" | "ban" | "all" | "jungle" | "gold" | "mid" | "exp" | "roam" | "tips"
+    private var activeTab = "auto"
 
     private var lastUpdate: TrackerUpdate? = null
     private var lastReport: DraftReport? = null
@@ -68,13 +70,32 @@ class DraftOverlayView(
             hide()
             return
         }
-        ensureAdded()
-        rebuildContents(update, report)
+        if (!ensureAdded()) return
+        rebuildContents(update, report, isTest = false)
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private fun ensureAdded() {
-        if (isAdded) return
+    fun renderTestPreview(report: DraftReport) {
+        val mockUpdate = TrackerUpdate(
+            lifecycleState = LifecycleState.DRAFT_BAN,
+            overlayVisible = true,
+            gateConfidence = 1.0f,
+            blueRedSplit = 1.0f,
+            draftFormat = com.mlbb.draftassistant.core.DraftFormat.BAN_10,
+            allyBans = emptyList(),
+            enemyBans = emptyList(),
+            allyPicks = emptyList(),
+            enemyPicks = emptyList(),
+            uncertainSlots = emptyList(),
+        )
+        lastUpdate = mockUpdate
+        lastReport = report
+        collapsed = false
+        if (!ensureAdded()) return
+        rebuildContents(mockUpdate, report, isTest = true)
+    }
+
+    private fun ensureAdded(): Boolean {
+        if (isAdded) return true
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -88,20 +109,28 @@ class DraftOverlayView(
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            // Sit along lower-center so top Blue/Red ban bar stays 100% unobstructed
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             x = 0
-            y = dp(76) // Clears top ban bar by default
+            y = dp(42)
         }
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg("#0B1120", "#283552", radiusDp = 12, alpha = 228)
+            background = roundedBg("#0B1120", "#38BDF8", radiusDp = 12, alpha = 232)
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }
         rootView = root
         layoutParams = params
-        runCatching {
+        return try {
             windowManager.addView(root, params)
             isAdded = true
+            true
+        } catch (e: Exception) {
+            isAdded = false
+            rootView = null
+            layoutParams = null
+            onOverlayError("Overlay failed: ${e.message}")
+            false
         }
     }
 
@@ -132,7 +161,8 @@ class DraftOverlayView(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     p.x = initX + (ev.rawX - touchX).toInt()
-                    p.y = initY + (ev.rawY - touchY).toInt()
+                    // Gravity is BOTTOM, so dragging UP increases y
+                    p.y = initY - (ev.rawY - touchY).toInt()
                     runCatching { windowManager.updateViewLayout(v, p) }
                     true
                 }
@@ -148,20 +178,20 @@ class DraftOverlayView(
         else -> "all"
     }
 
-    private fun rebuildContents(update: TrackerUpdate, report: DraftReport) {
+    private fun rebuildContents(update: TrackerUpdate, report: DraftReport, isTest: Boolean) {
         val root = rootView ?: return
         root.removeAllViews()
 
         if (collapsed) {
             val pill = TextView(context).apply {
-                text = "MLBB • ${update.lifecycleState.name.removePrefix("DRAFT_")}"
+                text = "DC • ${update.lifecycleState.name.removePrefix("DRAFT_")}"
                 setTextColor(Color.parseColor("#38BDF8"))
                 textSize = 11f
                 setTypeface(typeface, Typeface.BOLD)
                 setPadding(dp(8), dp(4), dp(8), dp(4))
                 setOnClickListener {
                     collapsed = false
-                    lastUpdate?.let { u -> lastReport?.let { r -> rebuildContents(u, r) } }
+                    lastUpdate?.let { u -> lastReport?.let { r -> rebuildContents(u, r, isTest) } }
                 }
             }
             attachDrag(pill)
@@ -171,16 +201,14 @@ class DraftOverlayView(
 
         val currentTab = resolveTab(update)
 
-        // Header (drag handle + collapse + stop)
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         val title = TextView(context).apply {
-            val fmtLabel = if (update.draftFormat.bansPerTeam == 5) "10B" else "6B"
-            text = "Draft Coach • $fmtLabel • ${report.patchVersion}"
-            setTextColor(Color.parseColor("#F1F5F9"))
-            textSize = 12f
+            text = if (isTest) "OVERLAY TEST OK • Patch ${report.patchVersion}" else "Draft Coach • Patch ${report.patchVersion}"
+            setTextColor(Color.parseColor(if (isTest) "#4ADE80" else "#F1F5F9"))
+            textSize = 11.5f
             setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -191,7 +219,7 @@ class DraftOverlayView(
             setPadding(dp(8), dp(2), dp(6), dp(2))
             setOnClickListener {
                 collapsed = true
-                lastUpdate?.let { u -> lastReport?.let { r -> rebuildContents(u, r) } }
+                lastUpdate?.let { u -> lastReport?.let { r -> rebuildContents(u, r, isTest) } }
             }
         }
         val stopBtn = TextView(context).apply {
@@ -200,7 +228,7 @@ class DraftOverlayView(
             textSize = 14f
             setTypeface(typeface, Typeface.BOLD)
             setPadding(dp(4), dp(2), dp(2), dp(2))
-            setOnClickListener { onStopRequested() }
+            setOnClickListener { if (isTest) hide() else onStopRequested() }
         }
         header.addView(title)
         header.addView(minBtn)
@@ -208,27 +236,28 @@ class DraftOverlayView(
         attachDrag(header)
         root.addView(header)
 
-        // Detected summary + warnings
         val metaLine = TextView(context).apply {
             val unc = if (update.uncertainSlots.isNotEmpty()) " • ?${update.uncertainSlots.size}" else ""
-            text = "Ally ${update.allyPicks.size} | Enemy ${update.enemyPicks.size} | Bans ${update.allyBans.size + update.enemyBans.size}$unc"
+            text = if (isTest) {
+                "Auto-hides in 6s • Will pop up automatically on MLBB Draft"
+            } else {
+                "Gate ${(update.gateConfidence * 100).toInt()}% • B:${update.allyBans.size + update.enemyBans.size} A:${update.allyPicks.size} E:${update.enemyPicks.size}$unc"
+            }
             setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 10.5f
+            textSize = 10f
             setPadding(0, dp(2), 0, dp(4))
         }
         root.addView(metaLine)
 
         if (report.allyComp.warnings.isNotEmpty()) {
-            val warnView = TextView(context).apply {
+            root.addView(TextView(context).apply {
                 text = "⚠ ${report.allyComp.warnings.first()}"
                 setTextColor(Color.parseColor("#FBBF24"))
-                textSize = 10.5f
+                textSize = 10f
                 setPadding(0, 0, 0, dp(4))
-            }
-            root.addView(warnView)
+            })
         }
 
-        // Scrollable compact tabs
         val tabScroll = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false }
         val tabRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         val tabs = listOf(
@@ -243,7 +272,7 @@ class DraftOverlayView(
         )
         for ((key, lbl) in tabs) {
             val selected = currentTab == key
-            val tv = TextView(context).apply {
+            tabRow.addView(TextView(context).apply {
                 text = lbl
                 textSize = 10.5f
                 setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
@@ -261,17 +290,15 @@ class DraftOverlayView(
                 ).apply { rightMargin = dp(4) }
                 setOnClickListener {
                     activeTab = key
-                    lastUpdate?.let { u -> lastReport?.let { r -> rebuildContents(u, r) } }
+                    lastUpdate?.let { u -> lastReport?.let { r -> rebuildContents(u, r, isTest) } }
                 }
-            }
-            tabRow.addView(tv)
+            })
         }
         tabScroll.addView(tabRow)
         root.addView(tabScroll)
 
-        // Body content (capped height so it never covers the whole draft screen)
         val bodyScroll = ScrollView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(276), dp(148)).apply { topMargin = dp(6) }
+            layoutParams = LinearLayout.LayoutParams(dp(276), dp(126)).apply { topMargin = dp(6) }
         }
         val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
@@ -315,36 +342,34 @@ class DraftOverlayView(
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg("#131C31", "#283552", radiusDp = 8, alpha = 235)
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { bottomMargin = dp(4) }
         }
         val top = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        val t = TextView(context).apply {
+        top.addView(TextView(context).apply {
             text = titleText
             setTextColor(Color.parseColor("#F1F5F9"))
-            textSize = 11.5f
+            textSize = 11f
             setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        top.addView(t)
+        })
         if (scoreText.isNotEmpty()) {
             top.addView(TextView(context).apply {
                 text = scoreText
                 setTextColor(Color.parseColor(accentHex))
-                textSize = 11.5f
+                textSize = 11f
                 setTypeface(typeface, Typeface.BOLD)
             })
         }
-        val sub = TextView(context).apply {
+        card.addView(top)
+        card.addView(TextView(context).apply {
             text = subText
             setTextColor(Color.parseColor("#94A3B8"))
             textSize = 10f
-        }
-        card.addView(top)
-        card.addView(sub)
+        })
         return card
     }
 }

@@ -123,10 +123,15 @@ fun SetupScreen(ui: MainUiState, vm: MainViewModel) {
                 )
                 if (watcher.running) {
                     Text(
-                        "Format: ${watcher.detectedFormat} • Gate: ${(watcher.gateConfidence * 100).toInt()}% • " +
-                            "Ally ${watcher.allyCount} / Enemy ${watcher.enemyCount} / Bans ${watcher.banCount} • ${watcher.lastLatencyMs} ms",
+                        "Frame: ${watcher.frameSize} (#${watcher.frameCount}) • Split: ${(watcher.blueRedSplit * 100).toInt()}% • " +
+                            "Gate: ${(watcher.gateConfidence * 100).toInt()}% • ${watcher.lastLatencyMs} ms",
                         fontSize = 12.sp,
                         color = AccentBlue,
+                    )
+                    Text(
+                        "Detected: ${watcher.detectedFormat} • Ally ${watcher.allyCount} / Enemy ${watcher.enemyCount} / Bans ${watcher.banCount}",
+                        fontSize = 12.sp,
+                        color = TextMuted,
                     )
                     if (watcher.uncertainCount > 0) {
                         Text("Uncertain slots: ${watcher.uncertainCount} (skin or animation in progress)", fontSize = 12.sp, color = AccentGold)
@@ -159,6 +164,24 @@ fun SetupScreen(ui: MainUiState, vm: MainViewModel) {
                         ) {
                             Text("Stop Watcher")
                         }
+                    }
+                    OutlinedButton(
+                        enabled = overlayGranted && ui.report != null,
+                        onClick = {
+                            val report = ui.report ?: return@OutlinedButton
+                            val appCtx = context.applicationContext
+                            val testOverlay = com.mlbb.draftassistant.overlay.DraftOverlayView(
+                                appCtx,
+                                onStopRequested = {},
+                                onOverlayError = { err ->
+                                    android.widget.Toast.makeText(appCtx, err, android.widget.Toast.LENGTH_LONG).show()
+                                },
+                            )
+                            testOverlay.renderTestPreview(report)
+                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ testOverlay.hide() }, 6000L)
+                        },
+                    ) {
+                        Text("Test Overlay")
                     }
                 }
 

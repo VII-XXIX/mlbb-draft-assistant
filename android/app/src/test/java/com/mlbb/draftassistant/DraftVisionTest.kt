@@ -136,25 +136,29 @@ class DraftVisionTest {
         )
 
         val w = 1280
-        val h = 720
+        val h = 570
+        // Simulate REAL MLBB Blue-left / Red-right top bar + dark floor + center hero grid
         val draftBuf = IntArray(w * h) { 0xFF10182A.toInt() }
-        drawRect(draftBuf, w, h, 0, 0, w, (h * 0.14).toInt(), 0xFF1A2642.toInt())
-        val borderCol = 0xFF8CB9FF.toInt()
-        (roi10.allyBanSlots + roi10.enemyBanSlots + roi10.allyPickSlots + roi10.enemyPickSlots).forEach { r ->
-            val p = r.toPixels(w, h)
-            drawRect(draftBuf, w, h, p.x0, p.y0, p.x1, p.y1, 0xFF233252.toInt(), borderCol, 3)
-        }
-        val slot0 = roi10.allyPickSlots.first().toPixels(w, h)
-        val resized = heroImg.resizeBilinear(slot0.x1 - slot0.x0 - 4, slot0.y1 - slot0.y0 - 4)
-        pasteImage(draftBuf, w, h, resized, slot0.x0 + 2, slot0.y0 + 2)
+        drawRect(draftBuf, w, h, 0, 0, (w * 0.36).toInt(), (h * 0.088).toInt(), 0xFF1A4470.toInt())
+        drawRect(draftBuf, w, h, (w * 0.68).toInt(), 0, w, (h * 0.088).toInt(), 0xFF6A232D.toInt())
+        // High-variance center hero grid patch
+        val gridSample = makeSharpPortrait(33, (w * 0.50).toInt()).resizeBilinear((w * 0.54).toInt(), (h * 0.55).toInt())
+        pasteImage(draftBuf, w, h, gridSample, (w * 0.23).toInt(), (h * 0.16).toInt())
+        // Paste hero into ally pick slot 0
+        val slot0 = roi10.allyPickSlots.first().toPixels(w, h, roi10.useFullFrame)
+        val resized = heroImg.resizeBilinear(slot0.x1 - slot0.x0 - 2, slot0.y1 - slot0.y0 - 2)
+        pasteImage(draftBuf, w, h, resized, slot0.x0 + 1, slot0.y0 + 1)
+
         val draftFrame = PixelImage(w, h, draftBuf)
         val darkFrame = PixelImage(w, h, IntArray(w * h) { 0xFF0A0C12.toInt() })
+        val portraitFrame = PixelImage(570, 1280, IntArray(570 * 1280) { 0xFF1A4470.toInt() })
 
         val gate = DraftScreenGate(layoutBan10 = roi10, layoutBan6 = roi6)
         val gPos = gate.evaluate(draftFrame)
-        assertTrue("Expected draft detected, got conf=${gPos.confidence}", gPos.isDraft)
-        assertEquals(DraftFormat.BAN_10, gPos.detectedFormat)
+        assertTrue("Expected real Blue/Red draft detected, got conf=${gPos.confidence}", gPos.isDraft)
+        assertTrue("Expected strong blueRedSplit, got ${gPos.blueRedSplit}", gPos.blueRedSplit >= 0.7f)
         assertFalse(gate.evaluate(darkFrame).isDraft)
+        assertFalse("Portrait frame must be ignored", gate.evaluate(portraitFrame).isDraft)
 
         val tracker = DraftLifecycleTracker(index, embedder, gate, showDebounceFrames = 2, hideDebounceFrames = 2, voteFrames = 2)
         assertFalse(tracker.processFrame(draftFrame).overlayVisible)
